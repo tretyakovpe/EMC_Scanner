@@ -6,7 +6,7 @@ import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 
 class ScannedLabelsAdapter(
-    private val items: List<String>
+    private val labels: List<String>
 ) : RecyclerView.Adapter<ScannedLabelsAdapter.ViewHolder>() {
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
@@ -16,16 +16,16 @@ class ScannedLabelsAdapter(
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        holder.bind(items[position])
+        holder.bind(labels[position])
     }
 
-    override fun getItemCount() = items.size
+    override fun getItemCount() = labels.size
 
     class ViewHolder(view: android.view.View) : RecyclerView.ViewHolder(view) {
         private val textView: TextView = view.findViewById(android.R.id.text1)
 
-        fun bind(labelNumber: String) {
-            textView.text = labelNumber
+        fun bind(label: String) {
+            textView.text = label
         }
     }
 }

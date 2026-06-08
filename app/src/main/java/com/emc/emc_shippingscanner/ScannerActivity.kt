@@ -8,8 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
-import android.widget.Button
-import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -33,17 +31,18 @@ class ScannerActivity : AppCompatActivity() {
     private var shipmentId = 0
     private var shipmentNumber = ""
     private var isScanning = true
-    private var isPaused = false  // Пауза после сканирования
+    private var isPaused = false
     private var imageAnalysis: ImageAnalysis? = null
     private var cameraProvider: ProcessCameraProvider? = null
 
-    // Список отсканированных labelNumber
-    private val scannedLabels = mutableListOf<String>()
-
     // UI
-    private lateinit var tvScannedCount: TextView
-    private lateinit var btnShowScannedList: Button
-    private lateinit var tvShipmentInfo: TextView
+    private lateinit var rvMaterials: RecyclerView
+    private lateinit var materialAdapter: MaterialAdapter
+    private var materials = mutableListOf<MaterialItem>()
+
+    // Прогресс диалог
+    private var progressDialog: AlertDialog? = null
+    private var currentDialog: AlertDialog? = null  // для отслеживания текущего диалога
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,7 +52,7 @@ class ScannerActivity : AppCompatActivity() {
         shipmentNumber = intent.getStringExtra("shipment_number") ?: ""
 
         if (shipmentId == 0) {
-            Toast.makeText(this, "Ошибка: нет ID отгрузки", Toast.LENGTH_LONG).show()
+            showErrorDialog("Ошибка", "ID отгрузки не найден")
             finish()
             return
         }
@@ -63,45 +62,22 @@ class ScannerActivity : AppCompatActivity() {
         setSupportActionBar(toolbar)
         supportActionBar?.title = "Сканирование: $shipmentNumber"
         supportActionBar?.setDisplayHomeAsUpEnabled(true)
-        fetchScannedList()
-        // UI элементы
-        tvShipmentInfo = findViewById(R.id.tvShipmentInfo)
-        tvScannedCount = findViewById(R.id.tvScannedCount)
-        btnShowScannedList = findViewById(R.id.btnShowScannedList)
 
-        tvShipmentInfo.text = "Отгрузка №$shipmentNumber"
-        updateScannedCount()
+        // Настройка RecyclerView для материалов
+        rvMaterials = findViewById(R.id.rvMaterials)
+        rvMaterials.layoutManager = LinearLayoutManager(this)
 
-        btnShowScannedList.setOnClickListener {
-            showScannedListDialog()
+        materialAdapter = MaterialAdapter(materials) { material ->
+            showLabelsDialog(material)
         }
+        rvMaterials.adapter = materialAdapter
+
+        // Загружаем данные с сервера
+        loadMaterialsFromServer()
 
         if (checkCameraPermission()) {
             startCamera()
         }
-    }
-
-    private fun updateScannedCount() {
-        tvScannedCount.text = "${scannedLabels.size}"
-        btnShowScannedList.text = "Показать отсканированные (${scannedLabels.size})"
-    }
-
-    private fun showScannedListDialog() {
-        if (scannedLabels.isEmpty()) {
-            Toast.makeText(this, "Нет отсканированных позиций", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val dialogView = layoutInflater.inflate(R.layout.dialog_scanned_list, null)
-        val rvList = dialogView.findViewById<RecyclerView>(R.id.rvScannedList)
-
-        rvList.layoutManager = LinearLayoutManager(this)
-        rvList.adapter = ScannedLabelsAdapter(scannedLabels)
-
-        AlertDialog.Builder(this)
-            .setView(dialogView)
-            .setPositiveButton("Закрыть", null)
-            .show()
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -133,11 +109,12 @@ class ScannerActivity : AppCompatActivity() {
         if (requestCode == 100 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             startCamera()
         } else {
-            Toast.makeText(this, "Камера нужна для сканирования", Toast.LENGTH_LONG).show()
+            showErrorDialog("Ошибка", "Разрешение на камеру не получено")
             finish()
         }
     }
 
+    @androidx.camera.core.ExperimentalGetImage
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
 
@@ -202,11 +179,12 @@ class ScannerActivity : AppCompatActivity() {
         cameraProvider = null
     }
 
-    private fun pauseScanning(durationMs: Long = 1000) {
+    private fun pauseCamera() {
         isPaused = true
-        Handler(Looper.getMainLooper()).postDelayed({
-            isPaused = false
-        }, durationMs)
+    }
+
+    private fun resumeCamera() {
+        isPaused = false
     }
 
     private fun vibrateSuccess() {
@@ -238,36 +216,66 @@ class ScannerActivity : AppCompatActivity() {
         return ParsedCode(materialCode, labelNumber)
     }
 
-    private fun addToScannedList(labelNumber: String) {
-        if (!scannedLabels.contains(labelNumber)) {
-            scannedLabels.add(labelNumber)
-            updateScannedCount()
-        }
-    }
-
     private fun onQrScanned(fullCode: String) {
         if (!isScanning || isPaused) return
 
         val parsed = parseHUCode(fullCode)
         if (parsed == null) {
             vibrateError()
-            Toast.makeText(this, "✗ Неверный формат QR-кода", Toast.LENGTH_LONG).show()
-            pauseScanning(500)
+            pauseCamera()
+            showErrorDialog(
+                "Неверный формат QR-кода",
+                "QR-код должен начинаться с '3OS'\n\nПолучено: $fullCode"
+            )
             return
         }
 
-        vibrateSuccess()
-        pauseScanning(1000)
-        Toast.makeText(this, "Отправка...", Toast.LENGTH_SHORT).show()
+        // Ищем материал в локальном списке
+        val material = materials.find { it.materialCode == parsed.materialCode }
+        if (material == null) {
+            vibrateError()
+            pauseCamera()
+            showErrorDialog(
+                "Материал не найден",
+                "Материал ${parsed.materialCode} отсутствует в текущей отгрузке"
+            )
+            return
+        }
+
+        // Проверяем дубликат
+        if (material.scannedLabels.contains(parsed.labelNumber)) {
+            vibrateError()
+            pauseCamera()
+            showConfirmationDialog(
+                title = "Коробка уже отсканирована",
+                message = "Коробка: ${parsed.labelNumber}\nМатериал: ${parsed.materialCode}\n\nПодтвердить повторное сканирование?",
+                onConfirm = {
+                    sendToServerAndUpdate(material, parsed, isDuplicate = true)
+                },
+                onCancel = {
+                    resumeCamera()
+                }
+            )
+            return
+        }
+
+        // Нормальное сканирование
+        sendToServerAndUpdate(material, parsed, isDuplicate = false)
+    }
+
+    private fun sendToServerAndUpdate(material: MaterialItem, parsed: ParsedCode, isDuplicate: Boolean) {
+        pauseCamera()
+        showProgressDialog("Отправка на сервер...")
 
         Thread {
             try {
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 val serverUrl = prefs.getString("server_url", "") ?: ""
-
                 if (serverUrl.isEmpty()) {
                     runOnUiThread {
-                        Toast.makeText(this@ScannerActivity, "Настройте сервер", Toast.LENGTH_LONG).show()
+                        dismissProgressDialog()
+                        showErrorDialog("Ошибка", "Настройте адрес сервера в меню")
+                        resumeCamera()
                     }
                     return@Thread
                 }
@@ -285,82 +293,274 @@ class ScannerActivity : AppCompatActivity() {
                     put("materialCode", parsed.materialCode)
                     put("labelNumber", parsed.labelNumber)
                 }
-
                 conn.outputStream.write(json.toString().toByteArray())
 
                 val responseCode = conn.responseCode
                 val response = conn.inputStream.bufferedReader().readText()
 
                 runOnUiThread {
+                    dismissProgressDialog()
+
                     if (responseCode == 200) {
-                        try {
-                            val jsonResponse = JSONObject(response)
-                            val completed = jsonResponse.optBoolean("completed", false)
-                            val message = jsonResponse.optString("message", "Успешно")
+                        val jsonResponse = JSONObject(response)
+                        val completed = jsonResponse.optBoolean("completed", false)
+                        val message = jsonResponse.optString("message", "Успешно")
 
-                            Toast.makeText(this@ScannerActivity, "✓ $message", Toast.LENGTH_SHORT).show()
+                        vibrateSuccess()
 
-                            if (completed) {
-                                AlertDialog.Builder(this@ScannerActivity)
-                                    .setTitle("Отгрузка завершена!")
-                                    .setMessage("Все коробки отсканированы.\n$message")
-                                    .setPositiveButton("OK") { _, _ -> finish() }
-                                    .setCancelable(false)
-                                    .show()
-                            } else {
-                                fetchScannedList()
-                            }
-                        } catch (e: Exception) {
-                            Toast.makeText(this@ScannerActivity, "✓ Отправлено", Toast.LENGTH_SHORT).show()
-                            fetchScannedList()
+                        // Обновляем локальные данные (только если это не дубликат)
+                        if (!isDuplicate) {
+                            material.scannedBoxes++
+                            material.scannedLabels.add(parsed.labelNumber)
+                            materialAdapter.notifyDataSetChanged()
                         }
+
+                        // Проверяем, завершён ли материал (только если не дубликат)
+                        if (!isDuplicate && material.scannedBoxes >= material.boxes) {
+                            pauseCamera()
+                            showMaterialCompleteDialog(material.materialCode)
+                        } else {
+                            // Показываем сообщение об успехе
+                            pauseCamera()
+                            showSuccessDialog(
+                                title = "✓ Успешно",
+                                message = "$message\n\nМатериал: ${parsed.materialCode}\nКоробка: ${parsed.labelNumber}"
+                            )
+                        }
+
+                        // Проверяем, завершена ли отгрузка
+                        val allCompleted = materials.all { it.scannedBoxes >= it.boxes }
+                        if (allCompleted) {
+                            pauseCamera()
+                            showCompletionDialog()
+                            return@runOnUiThread
+                        }
+
                     } else {
-                        Toast.makeText(this@ScannerActivity, "Ошибка: $responseCode", Toast.LENGTH_LONG).show()
+                        vibrateError()
+                        pauseCamera()
+                        showErrorDialog(
+                            "Ошибка сервера",
+                            "Код: $responseCode\n\nПопробуйте ещё раз"
+                        )
                     }
                 }
 
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this@ScannerActivity, "Ошибка: ${e.message}", Toast.LENGTH_LONG).show()
+                    dismissProgressDialog()
+                    vibrateError()
+                    pauseCamera()
+                    showErrorDialog("Ошибка", e.message ?: "Неизвестная ошибка")
                 }
             }
         }.start()
     }
-    private fun fetchScannedList() {
+
+    private fun loadMaterialsFromServer() {
+        showProgressDialog("Загрузка данных...")
+
         Thread {
             try {
                 val prefs = getSharedPreferences("settings", MODE_PRIVATE)
                 val serverUrl = prefs.getString("server_url", "") ?: ""
 
-                if (serverUrl.isEmpty()) return@Thread
+                if (serverUrl.isEmpty()) {
+                    runOnUiThread {
+                        dismissProgressDialog()
+                        showErrorDialog("Ошибка", "Настройте адрес сервера в меню")
+                    }
+                    return@Thread
+                }
 
-                val url = URL("${serverUrl}api/shipments/${shipmentId}/scanned")
+                val url = URL("${serverUrl}api/shipments/$shipmentId")
                 val conn = url.openConnection() as HttpURLConnection
                 conn.requestMethod = "GET"
                 conn.connectTimeout = 10000
 
                 if (conn.responseCode == 200) {
                     val response = conn.inputStream.bufferedReader().readText()
-                    val jsonArray = org.json.JSONArray(response)
+                    val json = org.json.JSONObject(response)
+                    val detailsArray = json.getJSONArray("details")
 
-                    val list = mutableListOf<String>()
-                    for (i in 0 until jsonArray.length()) {
-                        list.add(jsonArray.getString(i))
+                    val list = mutableListOf<MaterialItem>()
+                    for (i in 0 until detailsArray.length()) {
+                        val obj = detailsArray.getJSONObject(i)
+                        list.add(
+                            MaterialItem(
+                                materialCode = obj.getString("materialCode"),
+                                boxes = obj.getInt("boxes"),
+                                scannedBoxes = obj.getInt("scannedBoxes"),
+                                scannedLabels = mutableListOf()
+                            )
+                        )
                     }
 
                     runOnUiThread {
-                        scannedLabels.clear()
-                        scannedLabels.addAll(list)
-                        updateScannedCount()
+                        materials.clear()
+                        materials.addAll(list)
+                        materialAdapter.notifyDataSetChanged()
+                        dismissProgressDialog()
+                        resumeCamera()
+                    }
+                } else {
+                    runOnUiThread {
+                        dismissProgressDialog()
+                        showErrorDialog("Ошибка загрузки", "Код: ${conn.responseCode}")
                     }
                 }
             } catch (e: Exception) {
-                e.printStackTrace()
+                runOnUiThread {
+                    dismissProgressDialog()
+                    showErrorDialog("Ошибка", e.message ?: "Не удалось загрузить данные")
+                }
             }
         }.start()
     }
+
+    private fun showLabelsDialog(material: MaterialItem) {
+        if (material.scannedLabels.isEmpty()) {
+            pauseCamera()
+            showInfoDialog(
+                "Нет отсканированных коробок",
+                "Для материала ${material.materialCode} ещё не отсканировано ни одной коробки"
+            )
+            return
+        }
+
+        pauseCamera()
+
+        val dialogView = layoutInflater.inflate(R.layout.dialog_scanned_list, null)
+        val rvList = dialogView.findViewById<RecyclerView>(R.id.rvScannedList)
+
+        rvList.layoutManager = LinearLayoutManager(this)
+        rvList.adapter = ScannedLabelsAdapter(material.scannedLabels)
+
+        AlertDialog.Builder(this)
+            .setTitle("Коробки: ${material.materialCode}")
+            .setMessage("Отсканировано: ${material.scannedBoxes} из ${material.boxes}")
+            .setView(dialogView)
+            .setPositiveButton("Закрыть") { _, _ ->
+                resumeCamera()
+            }
+            .setOnCancelListener {
+                resumeCamera()
+            }
+            .show()
+    }
+
+    // ==================== ДИАЛОГИ ====================
+
+    private fun showConfirmationDialog(title: String, message: String, onConfirm: () -> Unit, onCancel: () -> Unit = {}) {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("Подтвердить") { _, _ ->
+                onConfirm()
+                currentDialog = null
+            }
+            .setNegativeButton("Отмена") { _, _ ->
+                vibrateError()
+                onCancel()
+                currentDialog = null
+                Toast.makeText(this, "Операция отменена", Toast.LENGTH_SHORT).show()
+            }
+            .setOnCancelListener {
+                onCancel()
+                currentDialog = null
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun showErrorDialog(title: String, message: String) {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK") { _, _ ->
+                resumeCamera()
+                currentDialog = null
+            }
+            .setOnCancelListener {
+                resumeCamera()
+                currentDialog = null
+            }
+            .show()
+    }
+
+    private fun showSuccessDialog(title: String, message: String) {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK") { _, _ ->
+                resumeCamera()
+                currentDialog = null
+            }
+            .setOnCancelListener {
+                resumeCamera()
+                currentDialog = null
+            }
+            .show()
+    }
+
+    private fun showInfoDialog(title: String, message: String) {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("OK") { _, _ ->
+                resumeCamera()
+                currentDialog = null
+            }
+            .setOnCancelListener {
+                resumeCamera()
+                currentDialog = null
+            }
+            .show()
+    }
+
+    private fun showMaterialCompleteDialog(materialCode: String) {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle("🎉 Материал завершён!")
+            .setMessage("Все коробки для материала $materialCode отсканированы")
+            .setPositiveButton("Отлично") { _, _ ->
+                resumeCamera()
+                currentDialog = null
+            }
+            .setOnCancelListener {
+                resumeCamera()
+                currentDialog = null
+            }
+            .show()
+    }
+
+    private fun showCompletionDialog() {
+        currentDialog = AlertDialog.Builder(this)
+            .setTitle("🏆 Отгрузка завершена!")
+            .setMessage("Все материалы отсканированы полностью")
+            .setPositiveButton("Закрыть") { _, _ ->
+                finish()
+            }
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun showProgressDialog(message: String) {
+        progressDialog = AlertDialog.Builder(this)
+            .setTitle("Подождите")
+            .setMessage(message)
+            .setCancelable(false)
+            .show()
+    }
+
+    private fun dismissProgressDialog() {
+        progressDialog?.dismiss()
+        progressDialog = null
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         stopCamera()
+        dismissProgressDialog()
+        currentDialog?.dismiss()
     }
 }
