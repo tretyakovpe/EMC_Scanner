@@ -2,16 +2,14 @@ package com.emc.emc_shippingscanner
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -44,6 +42,7 @@ class ScannerActivity : AppCompatActivity() {
     private var progressDialog: AlertDialog? = null
     private var currentDialog: AlertDialog? = null  // для отслеживания текущего диалога
 
+    @ExperimentalGetImage
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_scanner)
@@ -100,6 +99,7 @@ class ScannerActivity : AppCompatActivity() {
         }
     }
 
+    @ExperimentalGetImage
     override fun onRequestPermissionsResult(
         requestCode: Int,
         permissions: Array<String>,
@@ -114,7 +114,7 @@ class ScannerActivity : AppCompatActivity() {
         }
     }
 
-    @androidx.camera.core.ExperimentalGetImage
+    @ExperimentalGetImage
     private fun startCamera() {
         val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
 
@@ -124,7 +124,7 @@ class ScannerActivity : AppCompatActivity() {
             val previewView: PreviewView = findViewById(R.id.previewView)
 
             val preview = Preview.Builder().build().also {
-                it.setSurfaceProvider(previewView.surfaceProvider)
+                it.surfaceProvider = previewView.surfaceProvider
             }
 
             imageAnalysis = ImageAnalysis.Builder()
@@ -189,21 +189,13 @@ class ScannerActivity : AppCompatActivity() {
 
     private fun vibrateSuccess() {
         val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
-        } else {
-            vibrator.vibrate(150)
-        }
+        vibrator.vibrate(VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
     private fun vibrateError() {
         val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val pattern = longArrayOf(0, 500, 300, 500)
-            vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
-        } else {
-            vibrator.vibrate(longArrayOf(0, 500, 300, 500), -1)
-        }
+        val pattern = longArrayOf(0, 500, 300, 500)
+        vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
     }
 
     private fun parseHUCode(code: String): ParsedCode? {
@@ -263,7 +255,11 @@ class ScannerActivity : AppCompatActivity() {
         sendToServerAndUpdate(material, parsed, isDuplicate = false)
     }
 
-    private fun sendToServerAndUpdate(material: MaterialItem, parsed: ParsedCode, isDuplicate: Boolean) {
+    private fun sendToServerAndUpdate(
+        material: MaterialItem,
+        parsed: ParsedCode,
+        isDuplicate: Boolean
+    ) {
         pauseCamera()
         showProgressDialog("Отправка на сервер...")
 
@@ -303,7 +299,6 @@ class ScannerActivity : AppCompatActivity() {
 
                     if (responseCode == 200) {
                         val jsonResponse = JSONObject(response)
-                        val completed = jsonResponse.optBoolean("completed", false)
                         val message = jsonResponse.optString("message", "Успешно")
 
                         vibrateSuccess()
@@ -380,7 +375,7 @@ class ScannerActivity : AppCompatActivity() {
 
                 if (conn.responseCode == 200) {
                     val response = conn.inputStream.bufferedReader().readText()
-                    val json = org.json.JSONObject(response)
+                    val json = JSONObject(response)
                     val detailsArray = json.getJSONArray("details")
 
                     val list = mutableListOf<MaterialItem>()
@@ -451,7 +446,12 @@ class ScannerActivity : AppCompatActivity() {
 
     // ==================== ДИАЛОГИ ====================
 
-    private fun showConfirmationDialog(title: String, message: String, onConfirm: () -> Unit, onCancel: () -> Unit = {}) {
+    private fun showConfirmationDialog(
+        title: String,
+        message: String,
+        onConfirm: () -> Unit,
+        onCancel: () -> Unit = {}
+    ) {
         currentDialog = AlertDialog.Builder(this)
             .setTitle(title)
             .setMessage(message)

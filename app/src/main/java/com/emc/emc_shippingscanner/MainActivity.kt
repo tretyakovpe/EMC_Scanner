@@ -3,6 +3,7 @@ package com.emc.emc_shippingscanner
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.recyclerview.widget.LinearLayoutManager
@@ -25,6 +26,8 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         val toolbar = findViewById<androidx.appcompat.widget.Toolbar>(R.id.toolbar)
         setSupportActionBar(toolbar)
+
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
 
         supportActionBar?.title = "Активные отгрузки"
         prefs = getSharedPreferences("settings", MODE_PRIVATE)
