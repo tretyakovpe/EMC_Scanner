@@ -218,11 +218,10 @@ class ScannerActivity : AppCompatActivity() {
 
     private fun onQrScanned(fullCode: String) {
         if (!isScanning || isPaused) return
-
+        pauseCamera()
         val parsed = parseHUCode(fullCode)
         if (parsed == null) {
             vibrateError()
-            pauseCamera()
             showErrorDialog(
                 "Неверный формат QR-кода",
                 "QR-код должен начинаться с '3OS'\n\nПолучено: $fullCode"
@@ -234,7 +233,6 @@ class ScannerActivity : AppCompatActivity() {
         val material = materials.find { it.materialCode == parsed.materialCode }
         if (material == null) {
             vibrateError()
-            pauseCamera()
             showErrorDialog(
                 "Материал не найден",
                 "Материал ${parsed.materialCode} отсутствует в текущей отгрузке"
@@ -245,7 +243,6 @@ class ScannerActivity : AppCompatActivity() {
         // Проверяем дубликат
         if (material.scannedLabels.contains(parsed.labelNumber)) {
             vibrateError()
-            pauseCamera()
             showConfirmationDialog(
                 title = "Коробка уже отсканирована",
                 message = "Коробка: ${parsed.labelNumber}\nМатериал: ${parsed.materialCode}\n\nПодтвердить повторное сканирование?",
